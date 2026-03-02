@@ -100,27 +100,20 @@ class RISGNN(nn.Module):
         self.user_init = MLP(nt, hidden_dim, hidden_dim)
 
         # 2. 多轮 RIS->USER->RIS
-        self.ris_to_user_layers = nn.ModuleList()
-        self.user_to_ris_layers = nn.ModuleList()
-        for _ in range(num_layers):
-            self.ris_to_user_layers.append(
-                RisToUserConv(
+        self.ris_to_user_layer = RisToUserConv(
                     ris_dim=hidden_dim,
                     edge_dim=edge_dim,
                     msg_dim=msg_dim,
                     out_dim=hidden_dim,
                     aggr='mean',
                 )
-            )
-            self.user_to_ris_layers.append(
-                UserToRisConv(
+        self.user_to_ris_layer = UserToRisConv(
                     user_dim=hidden_dim,
                     edge_dim=edge_dim,
                     msg_dim=msg_dim,
                     out_dim=hidden_dim,
                     aggr='mean',
                 )
-            )
 
         # 3. 输出头
         # 3.1 N 维向量：在每个 RIS 节点上输出 1 个标量
@@ -150,7 +143,7 @@ class RISGNN(nn.Module):
         # 2) 多轮消息传递
         for l in range(self.num_layers):
             # 第半轮：RIS -> USER
-            h_user = self.ris_to_user_layers[l](
+            h_user = self.ris_to_user_layer(
                 h_ris=h_ris,
                 h_user=h_user,
                 edge_index=edge_index_ru,
@@ -160,7 +153,7 @@ class RISGNN(nn.Module):
             # 第二半轮：USER -> RIS
             # 这里要把方向换一下：row0=user, row1=ris
             edge_index_ur = edge_index_ru.flip(0)
-            h_ris = self.user_to_ris_layers[l](
+            h_ris = self.user_to_ris_layer(
                 h_user=h_user,
                 h_ris=h_ris,
                 edge_index=edge_index_ur,

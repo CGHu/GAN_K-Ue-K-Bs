@@ -28,7 +28,7 @@ def train_one_epoch(model, loss_module, loader, optimizer, device):
 row_data = torch.from_numpy(np.load("../data/train_data/demo_K12_count100.npy"))
 print("原始数据", row_data.shape)
 
-N = 10
+N = 16
 N_T = 16
 K = row_data.shape[2] - N_T
 print(f"用户数：{K}")
@@ -36,7 +36,7 @@ print(f"用户数：{K}")
 train_dataset = RISGraphDataset(row_data, K, N, N_T)
 train_loader = DataLoader(
     train_dataset,
-    batch_size=3,
+    batch_size=2,  #todo:参数
     shuffle=False,
 )
 # device = torch.device('mps' if torch.backends.mps.is_available() else 'cpu')

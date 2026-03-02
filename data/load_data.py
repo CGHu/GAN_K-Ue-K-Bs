@@ -35,7 +35,7 @@ def build_heterodata_from_np(row_data,K , N = 10, N_T = 16):
     N_Node = row_data[:, 0:N_T]
     N_Node = torch.view_as_real(N_Node)
     N_Node= N_Node.reshape((N, N_T * 2))
-    # print("N节点的形状", N_Node.shape)
+    print("N节点的形状", N_Node.shape)
 
     #构建边特征 edge * 2 ，复数同上处理
     edge_attr = torch.flatten(row_data[:,N_T : N_T + K])
@@ -46,6 +46,7 @@ def build_heterodata_from_np(row_data,K , N = 10, N_T = 16):
     ris_idx = torch.arange(N).view(-1, 1).repeat(1, K).reshape(-1)
     user_idx = torch.arange(K).view(-1, 1).repeat(N, 1).reshape(-1)
     edge_index = torch.stack([ris_idx, user_idx])
+    # print("edge_index", edge_index)
 
 
     data['ris'].x = N_Node.float()
@@ -56,7 +57,6 @@ def build_heterodata_from_np(row_data,K , N = 10, N_T = 16):
     # print("边索引",data['ris', 'to', 'user'].edge_index)
 
     return data
-
 
 # def custom_collate_fn(batch):
 #     batch_data = HeteroData()
