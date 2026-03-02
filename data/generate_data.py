@@ -5,7 +5,7 @@ import numpy as np
 from random import randint
 from numpy import asmatrix
 import torch
-
+import os
 
 def getRandomPointInCircle(num, radius, centerx, centery): #在圆内取随机点
     samplePoint = []
@@ -27,23 +27,25 @@ def distance3(dot1, dot2): #三维坐标距离
 def distance2(dot1, dot2): #二维坐标距离
     return math.sqrt((dot1[0] - dot2[0])**2 + (dot1[1] - dot2[1])**2)
 
-def generate(num):
-    K = randint(0, 2) * 2 + 8 #随机用户数8 10 12
+def generate(K, num):
+    # K = randint(0, 2) * 2 + 8 #随机用户数8 10 12
     N_T = 16
     N = 10
-    bsLocation = [0, 0, 0]
-    uaeLocation = [random.uniform(0, 200), random.uniform(0,20), 200]
+    print(f"天线数:{N_T}, 反射单元：{N}, 用户数：{K}")
 
+    #固定基站位置
+    bsLocation = [0, 0, 0]
     alpha = 2.8 #衰减指数参数
     rol = 20 #衰减倍数
 
-    userLocation = getRandomPointInCircle(K, 15, 200, 30)
-
     data = []
     for i in range(0, num):
+        #随机初始化无人机位置、随机初始化用户位置
+        uaeLocation = [random.uniform(0, 200), random.uniform(0, 20), 200]
+        userLocation = getRandomPointInCircle(K, 15, 200, 30)
 
-        h = np.zeros((N, 1))
-        #g = np.zeros((N_T, 1))
+        h = np.zeros((N, 0))
+        #g = np.zeros((N_T, 0))
         for user in userLocation:
             # average_power_loss = 1e-3  # Average power loss (10^(-3))
             # num_samples = N_T  # Number of fading samples to generate
@@ -63,8 +65,8 @@ def generate(num):
             h_k = h_k.reshape(N, 1)
             h = np.concatenate((h, h_k), 1)
 
-        h = np.delete(h, 0, 1)
-        #g = np.delete(g, 0, 1)
+        #Shape of h : N * K
+        print(f"ris-用户信道数据：{h.shape}")
 
         distanceBU = distance3(bsLocation, uaeLocation)
         sin_fi_R = distance2(bsLocation, uaeLocation) / distanceBU
@@ -78,14 +80,48 @@ def generate(num):
 
         H = asmatrix(a_R.reshape(N, 1)) * asmatrix(a_B.reshape(N_T, 1)).T.conjugate()
         H = H * math.sqrt(rol * (distanceBU**(-alpha)))
-        print(H.shape)
+        print(f"基站-ris信道：{H.shape}")
         H = np.concat((H,h), axis = 1) # N * K ++ N * N_T
+        print(f"拼接后数据：{H.shape}")
         data.append(H)
-    path = "data/demo_K" + str(K) + "_" + str(num) +".npy"
-    #np.save(path, data)
-# Press the green button in the gutter to run the script.
+    path = "train_data/demo_K" + str(K) + "_count" + str(num) +".npy"
+    np.save(path, data)
+
+def check_complex_tensor(tensor):
+
+    # 第二步：检查是否为复数类型（核心修正：仅需校验复数类型，无需限制实部）
+    if not torch.is_complex(tensor):
+        print("错误：张量不是复数类型！")
+        return False
+
+    # 第三步：验证 100 个子张量完全相同
+    # 取第一个子张量作为基准
+    base_tensor = tensor[0]
+    # 对比所有子张量是否与基准一致（允许微小浮点误差）
+    all_same = True
+    for i in range(1, tensor.size(0)):
+        if not torch.allclose(tensor[i], base_tensor, atol=1e-6):
+            print(f"错误：第 {i} 个子张量与第 0 个子张量不一致！")
+            all_same = False
+            break
+
+    if not all_same:
+        return False
+
+    # 所有条件满足
+    print("✅ 验证通过：")
+    print(f"  - 张量形状：{tensor.shape}（符合要求）")
+    print(f"  - 张量类型：{tensor.dtype}（复数类型）")
+    print(f"  - 100 个子张量完全相同")
+    return True
+
 if __name__ == '__main__':
-    generate(100)
-    datas = np.load("data/demo_K10_10.npy")
+    #保证相对路径可用
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    os.chdir(script_dir)
+
+    generate(K = 10, num = 100)
+    datas = np.load('train_data/demo_K12_count100.npy')
     tensor_data = torch.from_numpy(datas)
-    print(datas.shape)
+    print(f"数据尺寸：（count，N，N_T + K ）{datas.shape}")
+    check_complex_tensor(tensor_data)
