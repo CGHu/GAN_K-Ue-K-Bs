@@ -7,17 +7,16 @@ from numpy import asmatrix
 import torch
 import os
 
-def getRandomPointInCircle(num, radius, centerx, centery): #在圆内取随机点
+def getRandomPointInCircle(num, radius, centerx, centery):
     samplePoint = []
     for i in range(num):
-        while True:
-            x = random.uniform(-radius, radius)
-            y = random.uniform(-radius, radius)
-            if (x ** 2) + (y ** 2) <= (radius ** 2):
-                samplePoint.append((round(x,3) + centerx, round(y,3) + centery, 0))
-                break
-
-        plt.plot(x + centerx, y + centery, '*', color="blue")
+        angle = random.uniform(0, 2 * math.pi)
+        # 关键修改：加 sqrt() 修正均匀性
+        r = math.sqrt(random.uniform(0, 1)) * radius
+        x = r * math.cos(angle)
+        y = r * math.sin(angle)
+        point = (x + centerx, y + centery, 0)
+        samplePoint.append(point)
 
     return samplePoint
 
@@ -37,14 +36,18 @@ def generate(K, num):
 
     #固定基站位置
     bsLocation = [0, 0, 0]
-    alpha = 2.8 #衰减指数参数
+    RIS_raius = 40
+    alpha = 1 #衰减指数参数
     rol = 10**-2 #衰减倍数
+
 
     data = []
     for i in range(0, num):
         #随机初始化无人机位置、随机初始化用户位置
-        uaeLocation = [random.uniform(0, 200), random.uniform(0, 20), 200]
-        userLocation = getRandomPointInCircle(K, 15, 200, 30)
+        uaeLocation = [random.uniform(0, 1) * RIS_raius + 30, random.uniform(0, 1) * RIS_raius + 30, 30]
+        userLocation = getRandomPointInCircle(K, 50, 50, 50)
+        # print("uae:",uaeLocation)
+        # print("user:",userLocation)
 
         h = np.zeros((N, 0))
         #g = np.zeros((N_T, 0))
@@ -63,8 +66,8 @@ def generate(K, num):
             sin_varpi_tk =  disUK2 / disUK
 
             #todo：这里要确认一下角度的范围是不[-180，180]
-            cos_eta_tk = user[0] - uaeLocation[0] / disUK2
-            sin_eta_tk = user[1] - uaeLocation[1]/ disUK2
+            cos_eta_tk = abs(user[0] - uaeLocation[0])/ disUK2
+            sin_eta_tk = abs(user[1] - uaeLocation[1])/ disUK2
 
             a_k_x= np.array([])
             a_k_y= np.array([])
@@ -105,12 +108,12 @@ def generate(K, num):
 
         H = asmatrix(a_R.reshape(N, 1)) * asmatrix(a_B.reshape(N_T, 1)).T.conjugate()
         H = H * math.sqrt(rol * (distanceBU**(-alpha)))
-        print(f"基站-ris信道：{H.shape}")
+        print(f"基站-ris信道：{H.shape},  {H}")
         H = np.concat((H,h), axis = 1) # N * K ++ N * N_T
-        print(f"拼接后数据：{H.shape}")
+        print(f"拼接后数据：{H.shape},")
         data.append(H)
     path = "train_data/demo_K" + str(K) + "_count" + str(num) +".npy"
-    np.save(path, data)
+    # np.save(path, data)
 
 def check_complex_tensor(tensor):
 
@@ -145,7 +148,7 @@ if __name__ == '__main__':
     script_dir = os.path.dirname(os.path.abspath(__file__))
     os.chdir(script_dir)
 
-    generate(K = 10, num = 1000)
+    generate(K = 10, num = 1)
 
     datas = np.load('train_data/demo_K10_count1000.npy')
     tensor_data = torch.from_numpy(datas)
