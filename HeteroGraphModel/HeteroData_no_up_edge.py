@@ -1,8 +1,8 @@
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch_geometric.nn import MessagePassing
 from torch_geometric.data import HeteroData
+from torch_geometric.utils import softmax
 
 
 class MLP(nn.Module):
@@ -29,12 +29,17 @@ class RisToUserConv(MessagePassing):
     h_user:  [N_user, d_user]
     edge_attr: [E, d_edge]  (这里 d_edge = 1)
     """
-    def __init__(self, ris_dim, edge_dim, msg_dim, out_dim, aggr='mean'):
+    def __init__(self, ris_dim, user_dim, edge_dim, msg_dim, out_dim, aggr='add'):
         super().__init__(aggr=aggr)
+        if out_dim != user_dim:
+            raise ValueError(f"RisToUserConv residual requires out_dim == user_dim, got {out_dim} vs {user_dim}")
         # 生成消息：concat(h_ris, edge_attr) -> msg
         self.msg_mlp = MLP(ris_dim + edge_dim, msg_dim, msg_dim)
+        # 注意力分数：concat(h_user, h_ris, edge_attr) -> 标量 score
+        self.attn_mlp = MLP(user_dim + ris_dim + edge_dim, msg_dim, 1)
         # 聚合后更新 USER 节点
         self.update_mlp = MLP(msg_dim, msg_dim, out_dim)
+        self.latest_alpha = None
 
     def forward(self, h_ris, h_user, edge_index, edge_attr):
         # h_user 现在没有用到，预留接口以后扩展
@@ -46,35 +51,55 @@ class RisToUserConv(MessagePassing):
             size=(h_ris.size(0), h_user.size(0))
         )
 
-    def message(self, x_ris_j, edge_attr):
+    def message(self, x_ris_j, x_user_i, edge_attr, index, ptr, size_i):
         # j 是源节点（这里是 ris）
         m = torch.cat([x_ris_j, edge_attr], dim=-1)
-        return self.msg_mlp(m)
+        msg = self.msg_mlp(m)
 
-    def update(self, aggr_out):
-        return self.update_mlp(aggr_out)
+        attn_input = torch.cat([x_user_i, x_ris_j, edge_attr], dim=-1)
+        score = self.attn_mlp(attn_input).squeeze(-1)
+        alpha = softmax(score, index, ptr, size_i).unsqueeze(-1)
+        # print("alphaRTU:", alpha.t())
+        self.latest_alpha = alpha.detach()
+        return alpha * msg
+
+    def update(self, aggr_out, x_user):
+        delta = self.update_mlp(aggr_out)
+        return x_user + delta
 
 
 class UserToRisConv(MessagePassing):
     """USER -> RIS 方向的消息传递"""
-    def __init__(self, user_dim, edge_dim, msg_dim, out_dim, aggr='mean'):
+    def __init__(self, user_dim, ris_dim, edge_dim, msg_dim, out_dim, aggr='add'):
         super().__init__(aggr=aggr)
+        if out_dim != ris_dim:
+            raise ValueError(f"UserToRisConv residual requires out_dim == ris_dim, got {out_dim} vs {ris_dim}")
         self.msg_mlp = MLP(user_dim + edge_dim, msg_dim, msg_dim)
+        self.attn_mlp = MLP(ris_dim + user_dim + edge_dim, msg_dim, 1)
         self.update_mlp = MLP(user_dim + msg_dim, msg_dim, out_dim)
+        self.latest_alpha = None
 
     def forward(self, h_user, h_ris, edge_index, edge_attr):
         # 这里 edge_index 约定 row 0 = user, row 1 = ris
         return self.propagate(edge_index, x_user=h_user, x_ris=h_ris, edge_attr=edge_attr, size=(h_user.size(0), h_ris.size(0)))
 
-    def message(self, x_user_j, edge_attr):
+    def message(self, x_user_j, x_ris_i, edge_attr, index, ptr, size_i):
         # j 是源节点（user）
         m = torch.cat([x_user_j, edge_attr], dim=-1)
-        return self.msg_mlp(m)
+        msg = self.msg_mlp(m)
+
+        attn_input = torch.cat([x_ris_i, x_user_j, edge_attr], dim=-1)
+        score = self.attn_mlp(attn_input).squeeze(-1)
+        alpha = softmax(score, index, ptr, size_i).unsqueeze(-1)
+        # print("alphaUTR:", alpha.t())
+        self.latest_alpha = alpha.detach()
+        return alpha * msg
 
     def update(self, aggr_out, x_ris):
         # 用原 ris 表示 + 聚合消息一起更新
         h = torch.cat([x_ris, aggr_out], dim=-1)
-        return self.update_mlp(h)
+        delta = self.update_mlp(h)
+        return x_ris + delta
 
 
 # ========= 整体 GNN 模型 ========= #
@@ -87,6 +112,8 @@ class RISGNN(nn.Module):
         hidden_dim=64,
         msg_dim=64,
         num_layers=2,   # 一共做几轮 RIS->user->RIS
+        pmax_dbm=40.0,
+        eps=1e-12,
     ):
         super().__init__()
 
@@ -94,6 +121,8 @@ class RISGNN(nn.Module):
         self.nt = nt
         self.hidden_dim = hidden_dim
         self.num_layers = num_layers
+        self.pmax = 10 ** ((pmax_dbm - 30.0) / 10.0)
+        self.eps = eps
 
         # 1. 节点初始编码（RIS / USER 共用一套或用两套都行，这里给你两套）
         self.ris_init = MLP(nt, hidden_dim, hidden_dim)
@@ -102,17 +131,19 @@ class RISGNN(nn.Module):
         # 2. 多轮 RIS->USER->RIS
         self.ris_to_user_layer = RisToUserConv(
                     ris_dim=hidden_dim,
-                    edge_dim=edge_dim,
-                    msg_dim=msg_dim,
-                    out_dim=hidden_dim,
-                    aggr='mean',
-                )
-        self.user_to_ris_layer = UserToRisConv(
                     user_dim=hidden_dim,
                     edge_dim=edge_dim,
                     msg_dim=msg_dim,
                     out_dim=hidden_dim,
-                    aggr='mean',
+                    aggr='add',
+                )
+        self.user_to_ris_layer = UserToRisConv(
+                    user_dim=hidden_dim,
+                    ris_dim=hidden_dim,
+                    edge_dim=edge_dim,
+                    msg_dim=msg_dim,
+                    out_dim=hidden_dim,
+                    aggr='add',
                 )
 
         # 3. 输出头
@@ -120,7 +151,8 @@ class RISGNN(nn.Module):
         self.ris_scalar_head = MLP(hidden_dim, hidden_dim, 1)
 
         # 3.2 K * NT 维向量
-        self.user_to_nt = MLP(hidden_dim, hidden_dim, (int) (nt / 2))
+        # 对每个 user 输出 2*NT（实部 + 虚部）
+        self.user_to_w = MLP(hidden_dim, hidden_dim, nt)
 
     def forward(self, data: HeteroData):
         """约定：
@@ -138,7 +170,7 @@ class RISGNN(nn.Module):
         # 1) 节点初始编码
         h_ris = self.ris_init(x_ris)      # [N_ris, hidden_dim]
         h_user = self.user_init(x_user)  # [N_user, hidden_dim]
-        print("shape of h_ris:", h_ris.shape, h_user.shape)
+        # print("shape of h_ris:", h_ris.shape, h_user.shape)
 
         # 2) 多轮消息传递
         for l in range(self.num_layers):
@@ -180,7 +212,7 @@ class RISGNN(nn.Module):
             h_user_list.append(h_user_sample)
         h_user = torch.stack(h_user_list, dim=0)  # [3,8,32]
 
-        print("reshape 图神经的输出 h_ris\h_user 形状:", h_ris.shape, h_user.shape)
+        # print("reshape 图神经的输出 h_ris/h_user 形状:", h_ris.shape, h_user.shape)
 
         # 3) 输出
         # 3.1 N 维：逐 RIS 节点输出标量
@@ -188,8 +220,24 @@ class RISGNN(nn.Module):
         fi_complex = torch.polar(torch.ones_like(ris_scalar), ris_scalar)
         fi_diag = torch.diag_embed(fi_complex)
 
-        # 3.2 K * NT直接中每个user节点输出
-        w = self.user_to_nt(h_user).to(torch.complex64)  # [K, NT]
-        print("模型输出：",fi_diag.shape, w.shape)
+        # 3.2 先输出每个 user 的实部/虚部，再组装成复数 W
+        # h_user: [B, K, hidden_dim]
+        # w_ri: [B, K, 2*NT] -> w: [B, K, NT] (complex) -> W: [B, NT, K]
+        w_ri = self.user_to_w(h_user)
+        nt = w_ri.size(-1) // 2
+        w_real, w_imag = w_ri[..., :nt], w_ri[..., nt:]
+        w = torch.complex(w_real, w_imag)
+        w = w.permute(0, 2, 1).contiguous()
+
+        # 在模型输出阶段显式投影到总功率约束集合，便于训练和推理保持一致。
+        power = torch.sum((w * w.conj()).real, dim=(1, 2), keepdim=True)
+        scale = torch.sqrt(
+            torch.clamp(
+                torch.as_tensor(self.pmax, device=w.device, dtype=power.dtype) / (power + self.eps),
+                max=1.0
+            )
+        )
+        w = w * scale
+        # print("模型输出：",fi_diag.shape, w.shape)
 
         return fi_diag, w

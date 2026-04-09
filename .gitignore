@@ -1,2 +1,4 @@
-/data/train_data
-/data/test_data
+/data/train_data/*.npy
+/data/test_data/*.npy
+/data/val_data/*.npy
+/HeteroGraphModel/checkpoints/*.pt

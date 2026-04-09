@@ -1,11 +1,10 @@
 import math
-from matplotlib import pyplot as plt
-import random
-import numpy as np
-from random import randint
-from numpy import asmatrix
-import torch
 import os
+import random
+from numpy import asmatrix
+
+import numpy as np
+import torch
 
 def getRandomPointInCircle(num, radius, centerx, centery):
     samplePoint = []
@@ -28,7 +27,7 @@ def distance2(dot1, dot2): #二维坐标距离
 
 def generate(K, num):
     # K = randint(0, 2) * 2 + 8 #随机用户数8 10 12
-    N_T = 16
+    N_T = 8
     N_x = 4
     N_y = 4
     N = N_x*N_y
@@ -50,16 +49,15 @@ def generate(K, num):
         # print("user:",userLocation)
 
         h = np.zeros((N, 0))
-        #g = np.zeros((N_T, 0))
+        g = np.zeros((N_T, 0), dtype=complex)
         for user in userLocation:
-            # average_power_loss = 1e-3  # Average power loss (10^(-3))
-            # num_samples = N_T  # Number of fading samples to generate
-            # sigma = np.sqrt(average_power_loss / 2)
-            # rayleigh_samples = sigma * np.random.randn(num_samples) + 1j * sigma * np.random.randn(num_samples)
-            # g_k = rayleigh_samples * math.sqrt(rol * (distance3(user, bsLocation)**(-alpha)))
-            # g_k = g_k.reshape(N_T, 1)
-            # g = np.concatenate((g, g_k),1)
-
+            average_power_loss = 1e-3  # Average power loss (10^(-3))
+            num_samples = N_T  # Number of fading samples to generate
+            sigma = np.sqrt(average_power_loss / 2)
+            rayleigh_samples = sigma * np.random.randn(num_samples) + 1j * sigma * np.random.randn(num_samples)
+            g_k = rayleigh_samples * math.sqrt(rol * (distance3(user, bsLocation)**(-alpha)))
+            g_k = g_k.reshape(N_T, 1)
+            g = np.concatenate((g, g_k), 1)
 
             disUK = distance3(uaeLocation, user)
             disUK2 = distance2(uaeLocation, user)
@@ -87,6 +85,9 @@ def generate(K, num):
         #Shape of h : N * K
         print(f"ris-用户信道数据：{h.shape}")
 
+        noise = 10**-8 / 10**3
+
+
         distanceBU = distance3(bsLocation, uaeLocation)
         sin_varpi_R = distance2(bsLocation, uaeLocation) / distanceBU
         sin_eta_R = uaeLocation[1] / distance2(bsLocation, uaeLocation)
@@ -108,12 +109,53 @@ def generate(K, num):
 
         H = asmatrix(a_R.reshape(N, 1)) * asmatrix(a_B.reshape(N_T, 1)).T.conjugate()
         H = H * math.sqrt(rol * (distanceBU**(-alpha)))
-        print(f"基站-ris信道：{H.shape},  {H}")
-        H = np.concat((H,h), axis = 1) # N * K ++ N * N_T
+        print(f"基站-ris信道：{H.shape}")
+
+        h = h / math.sqrt(math.sqrt(noise))
+        H = H / math.sqrt(math.sqrt(noise))
+        g = g / math.sqrt(noise)
+        
+        # 将 g 补齐到 N 行以便拼接
+        g_padded = np.zeros((N, K), dtype=complex)
+        g_padded[:N_T, :] = g
+        
+        H = np.concatenate((H, h, g_padded), axis=1) # N * N_T ++ N * K ++ N * K
         print(f"拼接后数据：{H.shape},")
         data.append(H)
-    path = "train_data/demo_K" + str(K) + "_count" + str(num) +".npy"
-    # np.save(path, data)
+    return np.asarray(data, dtype=np.complex64)
+
+
+def save_split_data(data, K, train_ratio=0.8, val_ratio=0.1, seed=42):
+    """固定 seed 随机划分并保存为 train/val/test 三份数据集。"""
+    if not (0.0 < train_ratio < 1.0 and 0.0 < val_ratio < 1.0 and train_ratio + val_ratio < 1.0):
+        raise ValueError("train_ratio 和 val_ratio 必须在 (0,1) 且 train_ratio + val_ratio < 1")
+
+    total = len(data)
+    rng = np.random.default_rng(seed)
+    indices = np.arange(total)
+    rng.shuffle(indices)
+
+    train_end = int(total * train_ratio)
+    val_end = train_end + int(total * val_ratio)
+
+    train_data = data[indices[:train_end]]
+    val_data = data[indices[train_end:val_end]]
+    test_data = data[indices[val_end:]]
+
+    os.makedirs("train_data", exist_ok=True)
+    os.makedirs("val_data", exist_ok=True)
+    os.makedirs("test_data", exist_ok=True)
+
+    train_path = f"train_data/demo_K{K}_count{len(train_data)}.npy"
+    val_path = f"val_data/demo_K{K}_count{len(val_data)}.npy"
+    test_path = f"test_data/demo_K{K}_count{len(test_data)}.npy"
+
+    np.save(train_path, train_data)
+    np.save(val_path, val_data)
+    np.save(test_path, test_data)
+    print(f"已保存 train/val/test: {train_path}, {val_path}, {test_path}")
+
+    return train_path, val_path, test_path
 
 def check_complex_tensor(tensor):
 
@@ -148,9 +190,13 @@ if __name__ == '__main__':
     script_dir = os.path.dirname(os.path.abspath(__file__))
     os.chdir(script_dir)
 
-    generate(K = 10, num = 1)
+    seed = 42
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
 
-    datas = np.load('train_data/demo_K10_count1000.npy')
+    datas = generate(K=4, num=100000)
+    save_split_data(datas, K=4, train_ratio=0.8, val_ratio=0.1, seed=seed)
     tensor_data = torch.from_numpy(datas)
-    print(f"数据尺寸：（count，N，N_T + K ）{datas.shape}")
-    check_complex_tensor(tensor_data)
+    print(f"数据尺寸：（count，N，N_T + 2*K ）{datas.shape}")
+    # check_complex_tensor(tensor_data)
